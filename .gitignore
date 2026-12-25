@@ -36,6 +36,10 @@ webhook_incidents.jsonl
 firebase-service-account.json
 *firebase-adminsdk*.json
 
+# React dashboard (Task 15)
+dashboard/node_modules/
+dashboard/dist/
+
 # IDE / Editor
 .vscode/
 .idea/
