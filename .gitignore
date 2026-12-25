@@ -24,6 +24,10 @@ incident_log.jsonl
 # Termination log (auto-generated, local-only)
 termination_log.jsonl
 
+# Act 854 compliance logs & exported JSON reports (auto-generated, local-only)
+compliance_reports.jsonl
+compliance_reports/
+
 # IDE / Editor
 .vscode/
 .idea/

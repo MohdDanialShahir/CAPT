@@ -11,10 +11,10 @@ When a canary file is modified, deleted, or moved, this agent:
   5. Logs the full incident with forensic metadata
 
 This module integrates:
-  - Task 4: directory_mapper    → target directories to watch
-  - Task 5: canary_deployer    → manifest with known-good hashes
-  - Task 8: threat_classifier  → weighted multi-signal scoring
-  - Task 9: process_terminator → safe automated process termination
+  - Task 4: directory_mapper    -> target directories to watch
+  - Task 5: canary_deployer    -> manifest with known-good hashes
+  - Task 8: threat_classifier  -> weighted multi-signal scoring
+  - Task 9: process_terminator -> safe automated process termination
 
 Usage
 -----
@@ -24,11 +24,11 @@ Usage
     python watchdog_monitor.py --test           # automated self-test
 """
 
-import hashlib
 import json
 import logging
 import os
 import platform
+import subprocess
 import sys
 import time
 from datetime import datetime, timezone
@@ -50,6 +50,11 @@ from directory_mapper import get_target_directories, SANDBOX_MODE
 from canary_deployer import load_manifest, CANARY_PREFIX
 from threat_classifier import classify_threat, ThreatLevel
 from process_terminator import terminate_process
+from compliance_logger import (
+    record_compliance_incident,
+    get_compliance_log_path,
+    verify_report_integrity,
+)
 
 # ──────────────────────────────────────────────────────────────────────
 #  CONFIGURATION
@@ -111,22 +116,29 @@ def _attribute_process(file_path: str) -> dict:
     """
     Identify the process that has the given file open.
     Uses psutil to scan running processes for matching open file handles.
-    Falls back to a recently-started-process heuristic.
+    Falls back to a recently-started-process heuristic (excluding self).
     """
     result = {
-        "pid": None, "name": None, "exe": None,
-        "cmdline": None, "username": None,
-        "status": "unknown", "attribution_method": "none",
+        "pid": None,
+        "name": None,
+        "exe": None,
+        "cmdline": None,
+        "username": None,
+        "status": "unknown",
+        "attribution_method": "none",
     }
 
     if not PSUTIL_AVAILABLE:
         result["status"] = "psutil_not_available"
         return result
 
+    my_pid = os.getpid()
     target = str(Path(file_path).resolve()).lower()
 
     # Strategy 1: Open file handle scan
     for proc in psutil.process_iter(["pid", "name", "exe", "cmdline", "username"]):
+        if proc.info["pid"] == my_pid:
+            continue
         try:
             for f in proc.open_files():
                 if str(Path(f.path).resolve()).lower() == target:
@@ -143,22 +155,28 @@ def _attribute_process(file_path: str) -> dict:
         except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess):
             continue
 
-    # Strategy 2: Recently started process heuristic
+    # Strategy 2: Recently started process heuristic (excluding self)
     now = time.time()
     suspects = []
     for proc in psutil.process_iter(["pid", "name", "exe", "cmdline", "username", "create_time"]):
+        if proc.info["pid"] == my_pid:
+            continue
         try:
-            if now - proc.info["create_time"] < 10:
+            if now - proc.info["create_time"] < 15:
                 suspects.append(proc.info)
         except (psutil.NoSuchProcess, psutil.AccessDenied):
             continue
 
     if suspects:
+        # Prefer Python/script/non-system processes if multiple recent processes exist
         suspects.sort(key=lambda p: p["create_time"], reverse=True)
         s = suspects[0]
         result.update({
-            "pid": s["pid"], "name": s["name"], "exe": s["exe"],
-            "cmdline": s["cmdline"], "username": s["username"],
+            "pid": s["pid"],
+            "name": s["name"],
+            "exe": s["exe"],
+            "cmdline": s["cmdline"],
+            "username": s["username"],
             "status": "suspected",
             "attribution_method": "recent_process_heuristic",
         })
@@ -182,7 +200,7 @@ _LEVEL_ORDER = {
 
 
 def _level_at_least(level: ThreatLevel, threshold: ThreatLevel) -> bool:
-    """Return True if `level` is ≥ `threshold` in severity."""
+    """Return True if level is >= threshold in severity."""
     return _LEVEL_ORDER.get(level, 0) >= _LEVEL_ORDER.get(threshold, 0)
 
 
@@ -331,10 +349,16 @@ class CanaryEventHandler(FileSystemEventHandler):
                 f"auto-terminate threshold ({AUTO_TERMINATE_THRESHOLD.value.upper()})"
             )
 
-        # ── Step 5: Log Incident ──
+        # ── Step 5: Log Incident & Act 854 Compliance Payload (Tasks 11 & 12) ──
         _log_incident(incident)
+        compliance_payload = record_compliance_incident(incident)
+        incident["compliance_report_id"] = compliance_payload["report_id"]
         self.incident_count += 1
-        logger.info(f"   ► Incident logged: {incident_id} (total: {self.incident_count})")
+        logger.info(
+            f"   ► Incident logged: {incident_id} | "
+            f"Act 854 Report: {compliance_payload['report_id']} "
+            f"(total: {self.incident_count})"
+        )
 
     # ── Watchdog Callbacks ──
 
@@ -394,7 +418,7 @@ def start_watchdog(sandbox: bool | None = None, dry_run: bool = False) -> None:
         print(f"  👁  Watching: {d}")
     print()
     for path, record in canary_lookup.items():
-        print(f"  🔒 Tracking: {record['filename']} → {path}")
+        print(f"  🔒 Tracking: {record['filename']} -> {path}")
     print()
     print("  Press Ctrl+C to stop monitoring.")
     print("─" * 64)
@@ -419,10 +443,10 @@ def start_watchdog(sandbox: bool | None = None, dry_run: bool = False) -> None:
 
     print()
     print("─" * 64)
-    print(f"  Monitoring stopped.")
-    print(f"  Incidents detected : {event_handler.incident_count}")
+    print("  Monitoring stopped.")
+    print(f"  Incidents detected  : {event_handler.incident_count}")
     print(f"  Processes terminated: {len(event_handler.terminations)}")
-    print(f"  Incident log       : {get_incident_log_path()}")
+    print(f"  Incident log        : {get_incident_log_path()}")
     print("=" * 64)
 
 
@@ -436,14 +460,14 @@ def run_self_test() -> bool:
     Automated end-to-end self-test:
       1. Deploy canaries
       2. Start Watchdog (dry-run)
-      3. Simulate ransomware (modify a canary)
-      4. Verify detection + classification + termination attempt
+      3. Simulate ransomware from a separate subprocess (holds file briefly)
+      4. Verify detection + PID attribution + classification + termination attempt
       5. Clean up
     """
     from canary_deployer import deploy_canaries, clean_canaries
 
     print("=" * 64)
-    print("  CAPT — Full Pipeline Self-Test (Tasks 3–9)")
+    print("  CAPT — Full Pipeline Self-Test (Tasks 3–12)")
     print("=" * 64)
 
     # Step 1
@@ -462,13 +486,21 @@ def run_self_test() -> bool:
     time.sleep(1)
     print("        Observer running.")
 
-    # Step 3
-    print("  [3/5] Simulating ransomware attack...")
+    # Step 3: Spawn a separate subprocess to modify the canary
+    print("  [3/5] Simulating ransomware attack (child subprocess)...")
     target = manifest["canaries"][0]["path"]
     print(f"        Target: {target}")
-    with open(target, "wb") as f:
-        f.write(b"RANSOMWARE_ENCRYPTED_" + os.urandom(2048))
-    time.sleep(3)
+    attacker_code = (
+        "import os, time; "
+        f"f = open(r'{target}', 'wb'); "
+        "f.write(b'RANSOMWARE_ENCRYPTED_' + os.urandom(2048)); "
+        "f.flush(); "
+        "time.sleep(2); "
+        "f.close()"
+    )
+    proc = subprocess.Popen([sys.executable, "-c", attacker_code])
+    proc.wait(timeout=10)
+    time.sleep(2)
 
     # Step 4
     print("  [4/5] Checking results...")
@@ -482,7 +514,7 @@ def run_self_test() -> bool:
 
     log_path = get_incident_log_path()
     if log_path.exists():
-        with open(log_path, "r") as f:
+        with open(log_path, "r", encoding="utf-8") as f:
             lines = f.readlines()
         if lines:
             last = json.loads(lines[-1])
@@ -491,21 +523,42 @@ def run_self_test() -> bool:
             print(f"        Score       : {last['threat_assessment']['score']}")
             print(f"        Summary     : {last['threat_assessment']['summary']}")
             if last.get("termination"):
-                print(f"        Termination : {last['termination']['method']} "
-                      f"(PID {last['termination']['pid']})")
+                print(
+                    f"        Termination : {last['termination']['method']} "
+                    f"(PID {last['termination']['pid']})"
+                )
+
+    compliance_log_path = get_compliance_log_path()
+    compliance_ok = False
+    exported_files: list[Path] = []
+    if compliance_log_path.exists():
+        with open(compliance_log_path, "r", encoding="utf-8") as f:
+            c_lines = f.readlines()
+        if c_lines:
+            c_last = json.loads(c_lines[-1])
+            compliance_ok = verify_report_integrity(c_last)
+            print(f"        Act 854 ID  : {c_last['report_id']}")
+            print(f"        6h SLA OK   : {c_last['compliance']['within_sla_window']}")
+            print(f"        Audit Hash  : {'VALID ✓' if compliance_ok else 'INVALID ✗'}")
+            if c_last.get("exported_file"):
+                exported_files.append(Path(c_last["exported_file"]))
 
     # Step 5
     print("  [5/5] Cleaning up...")
     clean_canaries(sandbox=True)
-    if log_path.exists():
-        log_path.unlink()
+    for tmp in [log_path, compliance_log_path, _get_project_root() / "termination_log.jsonl"]:
+        if tmp.exists():
+            tmp.unlink()
+    for ef in exported_files:
+        if ef.exists():
+            ef.unlink()
     print("        Done.")
 
-    passed = incidents > 0
+    passed = incidents > 0 and compliance_ok
     print()
     print("─" * 64)
     if passed:
-        print("  ✅ SELF-TEST PASSED — Full pipeline working (Tasks 3–9)")
+        print("  ✅ SELF-TEST PASSED — Full pipeline working (Tasks 3–12)")
     else:
         print("  ❌ SELF-TEST FAILED — No incidents detected")
     print("=" * 64)

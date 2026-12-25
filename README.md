@@ -82,12 +82,15 @@ CAPT/
 ├── file_entropy_calculator.py   # Entropy analysis utility (Task 3)
 ├── directory_mapper.py          # Target directory mapper (Task 4)
 ├── canary_deployer.py           # Canary file deployer (Task 5)
-├── watchdog_monitor.py          # Watchdog monitoring agent (Task 6/7)
+├── watchdog_monitor.py          # Watchdog monitoring agent (Tasks 6 & 7)
 ├── threat_classifier.py         # Threat classification engine (Task 8)
 ├── process_terminator.py        # Automated process termination (Task 9)
+├── compliance_logger.py         # Act 854 compliance & JSON payloads (Tasks 11 & 12)
 ├── canary_manifest.json         # Deployment manifest (auto-generated)
 ├── incident_log.jsonl           # Incident log (auto-generated)
 ├── termination_log.jsonl        # Termination log (auto-generated)
+├── compliance_reports.jsonl     # Act 854 compliance log (auto-generated)
+├── compliance_reports/          # Standalone JSON incident reports
 ├── test_sandbox/                # Auto-created sandbox directories
 │   ├── Desktop/
 │   │   ├── ~CAPT_canary.docx
@@ -119,15 +122,15 @@ AA_ransomware/                   # Ransomware simulator (separate repo)
 ### Phase 2 — Detection Engine
 - [x] **Task 6:** Watchdog file-system monitoring agent (`watchdog_monitor.py`)
 - [x] **Task 7:** PID attribution module — integrated into `watchdog_monitor.py`
-- [x] **Task 8:** Threat classification engine (`threat_classifier.py`)
+- [x] **Task 8:** Entropy analysis & threat classification engine (`threat_classifier.py`)
 
 ### Phase 3 — Response & Termination
 - [x] **Task 9:** Automated process termination module (`process_terminator.py`)
-- [ ] **Task 10:** Ransomware simulator for controlled testing (`rware_simulator.py`)
+- [x] **Task 10:** Ransomware simulator for controlled testing (`AA_ransomware/rware_simulator.py`, separate repo)
 
 ### Phase 4 — Compliance & Logging
-- [ ] **Task 11:** Act 854 compliance logging (6-hour incident report telemetry)
-- [ ] **Task 12:** JSON incident payload generation
+- [x] **Task 11:** Act 854 compliance logging — 6-hour incident report telemetry (`compliance_logger.py`)
+- [x] **Task 12:** JSON incident payload generation (`compliance_logger.py`)
 
 ### Phase 5 — Backend & Dashboard
 - [ ] **Task 13:** Flask API webhook (receive incident payloads)
