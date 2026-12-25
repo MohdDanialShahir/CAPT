@@ -10,11 +10,12 @@ Dashboard (Task 15).
 
 Endpoints
 ---------
-- GET  /health                    -> service status & incident count
-- POST /api/incidents             -> ingest & verify Act 854 JSON payload
+- GET  /health                    -> service status, incident count & Firebase status
+- POST /api/incidents             -> ingest, verify & sync Act 854 JSON payload
 - GET  /api/incidents             -> list stored incidents (?severity=, ?limit=)
 - GET  /api/incidents/<report_id> -> fetch a single incident report
 - GET  /api/compliance/summary    -> Act 854 SLA & containment metrics
+- POST /api/firebase/sync         -> replay any unsynced incidents to Firebase RTDB
 
 Security & Integrity
 --------------------
@@ -44,6 +45,12 @@ from compliance_logger import (
     SCHEMA_VERSION,
     build_act854_payload,
     verify_report_integrity,
+)
+from firebase_sync import (
+    compute_compliance_summary,
+    is_firebase_configured,
+    push_incident_to_firebase,
+    sync_pending_incidents,
 )
 
 # ──────────────────────────────────────────────────────────────────────
@@ -100,7 +107,12 @@ def _append_stored_incident(store_path: Path, record: dict) -> None:
 # ──────────────────────────────────────────────────────────────────────
 
 
-def create_app(store_path: Path | None = None, api_key: str | None = None) -> Flask:
+def create_app(
+    store_path: Path | None = None,
+    api_key: str | None = None,
+    firebase_db_url: str | None = None,
+    firebase_auth_token: str | None = None,
+) -> Flask:
     """
     Create and configure the CAPT Flask webhook application.
 
@@ -111,6 +123,10 @@ def create_app(store_path: Path | None = None, api_key: str | None = None) -> Fl
     api_key : str, optional
         Optional shared secret required in the `X-API-Key` header on POST.
         Falls back to `CAPT_API_KEY` environment variable if None.
+    firebase_db_url : str, optional
+        Override `FIREBASE_DB_URL` for RTDB sync (useful for tests).
+    firebase_auth_token : str, optional
+        Override `FIREBASE_AUTH_TOKEN` for RTDB REST calls.
     """
     app = Flask(__name__)
     resolved_store = get_webhook_store_path(store_path)
@@ -131,6 +147,7 @@ def create_app(store_path: Path | None = None, api_key: str | None = None) -> Fl
             "service": "CAPT Webhook API",
             "schema_version": SCHEMA_VERSION,
             "stored_incidents": len(records),
+            "firebase_configured": is_firebase_configured(db_url=firebase_db_url),
             "timestamp_utc": datetime.now(timezone.utc).isoformat(),
         }), 200
 
@@ -164,14 +181,27 @@ def create_app(store_path: Path | None = None, api_key: str | None = None) -> Fl
             }), 422
 
         received_at = datetime.now(timezone.utc).isoformat()
+        existing_records = _load_stored_incidents(resolved_store)
         record = {
             **payload,
             "webhook_metadata": {
                 "received_at_utc": received_at,
                 "integrity_verified": True,
-                "firebase_synced": False,  # Updated by Task 14
+                "firebase_synced": False,
             },
         }
+        updated_summary = compute_compliance_summary([*existing_records, record])
+        fb_result = push_incident_to_firebase(
+            record,
+            summary=updated_summary,
+            db_url=firebase_db_url,
+            auth_token=firebase_auth_token,
+        )
+        record["webhook_metadata"]["firebase_synced"] = bool(fb_result.get("synced"))
+        record["webhook_metadata"]["firebase_mode"] = fb_result.get("mode", "disabled")
+        if fb_result.get("synced"):
+            record["webhook_metadata"]["firebase_synced_at_utc"] = fb_result.get("synced_at_utc")
+
         _append_stored_incident(resolved_store, record)
 
         return jsonify({
@@ -179,6 +209,8 @@ def create_app(store_path: Path | None = None, api_key: str | None = None) -> Fl
             "report_id": payload["report_id"],
             "incident_id": payload.get("incident", {}).get("incident_id"),
             "integrity_verified": True,
+            "firebase_synced": record["webhook_metadata"]["firebase_synced"],
+            "firebase_mode": record["webhook_metadata"]["firebase_mode"],
             "received_at_utc": received_at,
         }), 201
 
@@ -220,31 +252,20 @@ def create_app(store_path: Path | None = None, api_key: str | None = None) -> Fl
     @app.get("/api/compliance/summary")
     def compliance_summary():
         records = _load_stored_incidents(resolved_store)
-        by_severity: dict[str, int] = {}
-        contained = 0
-        within_sla = 0
-        integrity_ok = 0
+        return jsonify(compute_compliance_summary(records)), 200
 
-        for r in records:
-            inc = r.get("incident", {})
-            sev = str(inc.get("severity", "UNKNOWN")).upper()
-            by_severity[sev] = by_severity.get(sev, 0) + 1
-
-            if inc.get("containment_status") == "contained":
-                contained += 1
-            if r.get("compliance", {}).get("within_sla_window"):
-                within_sla += 1
-            if r.get("webhook_metadata", {}).get("integrity_verified"):
-                integrity_ok += 1
-
-        return jsonify({
-            "total_incidents": len(records),
-            "contained_count": contained,
-            "within_6h_sla_count": within_sla,
-            "integrity_verified_count": integrity_ok,
-            "by_severity": by_severity,
-            "generated_at_utc": datetime.now(timezone.utc).isoformat(),
-        }), 200
+    @app.post("/api/firebase/sync")
+    def firebase_sync_pending():
+        if configured_key:
+            provided = request.headers.get("X-API-Key", "")
+            if provided != configured_key:
+                return jsonify({"error": "Unauthorized: invalid or missing X-API-Key"}), 401
+        res = sync_pending_incidents(
+            resolved_store,
+            db_url=firebase_db_url,
+            auth_token=firebase_auth_token,
+        )
+        return jsonify(res), 200
 
     return app
 
@@ -336,15 +357,17 @@ def run_self_test() -> bool:
         assert r_bad.status_code == 400, f"Bad POST expected 400, got {r_bad.status_code}"
         print(f"  [4/5] POST /api/incidents (bad)    -> {r_bad.status_code} Bad Request")
 
-        # 5. GET list, detail, summary
+        # 5. GET list, detail, summary, and sync endpoint
         r_list = client.get("/api/incidents?severity=CRITICAL")
         r_one = client.get(f"/api/incidents/{valid_payload['report_id']}")
         r_sum = client.get("/api/compliance/summary")
+        r_sync = client.post("/api/firebase/sync")
 
         assert r_list.status_code == 200 and r_list.get_json()["count"] == 1
         assert r_one.status_code == 200 and r_one.get_json()["report_id"] == valid_payload["report_id"]
         assert r_sum.status_code == 200 and r_sum.get_json()["contained_count"] == 1
-        print(f"  [5/5] GET  /api/incidents & summary -> 200 OK (1 verified & contained)")
+        assert r_sync.status_code == 200 and r_sync.get_json()["pending"] == 1
+        print(f"  [5/5] GET  /api/incidents, summary & sync -> 200 OK (1 verified & contained)")
 
     print("─" * 64)
     print("  ✅ SELF-TEST PASSED — Flask webhook verified (Task 13)")

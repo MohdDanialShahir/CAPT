@@ -87,6 +87,7 @@ CAPT/
 ├── process_terminator.py        # Automated process termination (Task 9)
 ├── compliance_logger.py         # Act 854 compliance & JSON payloads (Tasks 11 & 12)
 ├── webhook_server.py            # Flask API webhook server (Task 13)
+├── firebase_sync.py             # Firebase RTDB integration (Task 14)
 ├── canary_manifest.json         # Deployment manifest (auto-generated)
 ├── incident_log.jsonl           # Incident log (auto-generated)
 ├── termination_log.jsonl        # Termination log (auto-generated)
@@ -136,7 +137,7 @@ AA_ransomware/                   # Ransomware simulator (separate repo)
 
 ### Phase 5 — Backend & Dashboard
 - [x] **Task 13:** Flask API webhook (`webhook_server.py`)
-- [ ] **Task 14:** Firebase Realtime Database integration
+- [x] **Task 14:** Firebase Realtime Database integration (`firebase_sync.py`)
 - [ ] **Task 15:** React dashboard (Vite + Tailwind CSS) — incident monitoring, logs & analytics
 
 ### Phase 6 — Testing & Evaluation

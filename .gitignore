@@ -31,6 +31,11 @@ compliance_reports/
 # Backend webhook incident store (auto-generated, local-only)
 webhook_incidents.jsonl
 
+# Firebase credentials & environment secrets (never commit)
+.env
+firebase-service-account.json
+*firebase-adminsdk*.json
+
 # IDE / Editor
 .vscode/
 .idea/
