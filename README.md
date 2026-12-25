@@ -86,10 +86,12 @@ CAPT/
 ├── threat_classifier.py         # Threat classification engine (Task 8)
 ├── process_terminator.py        # Automated process termination (Task 9)
 ├── compliance_logger.py         # Act 854 compliance & JSON payloads (Tasks 11 & 12)
+├── webhook_server.py            # Flask API webhook server (Task 13)
 ├── canary_manifest.json         # Deployment manifest (auto-generated)
 ├── incident_log.jsonl           # Incident log (auto-generated)
 ├── termination_log.jsonl        # Termination log (auto-generated)
 ├── compliance_reports.jsonl     # Act 854 compliance log (auto-generated)
+├── webhook_incidents.jsonl      # Backend webhook store (auto-generated)
 ├── compliance_reports/          # Standalone JSON incident reports
 ├── test_sandbox/                # Auto-created sandbox directories
 │   ├── Desktop/
@@ -133,7 +135,7 @@ AA_ransomware/                   # Ransomware simulator (separate repo)
 - [x] **Task 12:** JSON incident payload generation (`compliance_logger.py`)
 
 ### Phase 5 — Backend & Dashboard
-- [ ] **Task 13:** Flask API webhook (receive incident payloads)
+- [x] **Task 13:** Flask API webhook (`webhook_server.py`)
 - [ ] **Task 14:** Firebase Realtime Database integration
 - [ ] **Task 15:** React dashboard (Vite + Tailwind CSS) — incident monitoring, logs & analytics
 

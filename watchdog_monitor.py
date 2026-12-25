@@ -54,6 +54,8 @@ from compliance_logger import (
     record_compliance_incident,
     get_compliance_log_path,
     verify_report_integrity,
+    send_to_webhook,
+    DEFAULT_WEBHOOK_URL,
 )
 
 # ──────────────────────────────────────────────────────────────────────
@@ -215,10 +217,16 @@ class CanaryEventHandler(FileSystemEventHandler):
     Only reacts to events involving known canary files.
     """
 
-    def __init__(self, canary_lookup: dict, dry_run: bool = False):
+    def __init__(
+        self,
+        canary_lookup: dict,
+        dry_run: bool = False,
+        webhook_url: str | None = None,
+    ):
         super().__init__()
         self.canary_lookup = canary_lookup
         self.dry_run = dry_run
+        self.webhook_url = webhook_url
         self._last_event_times: dict[str, float] = {}
         self.incident_count: int = 0
         self.terminations: list[dict] = []
@@ -360,6 +368,14 @@ class CanaryEventHandler(FileSystemEventHandler):
             f"(total: {self.incident_count})"
         )
 
+        # ── Step 6: Optional Webhook Delivery (Task 13) ──
+        if self.webhook_url:
+            delivery = send_to_webhook(compliance_payload, webhook_url=self.webhook_url)
+            if delivery.get("sent"):
+                logger.info(f"   ► Webhook delivered -> {self.webhook_url} (HTTP {delivery.get('status_code')})")
+            else:
+                logger.warning(f"   ► Webhook delivery failed: {delivery.get('error') or delivery.get('status_code')}")
+
     # ── Watchdog Callbacks ──
 
     def on_modified(self, event):
@@ -384,7 +400,11 @@ class CanaryEventHandler(FileSystemEventHandler):
 # ──────────────────────────────────────────────────────────────────────
 
 
-def start_watchdog(sandbox: bool | None = None, dry_run: bool = False) -> None:
+def start_watchdog(
+    sandbox: bool | None = None,
+    dry_run: bool = False,
+    webhook_url: str | None = None,
+) -> None:
     """
     Start the Watchdog monitoring agent (blocking).
     Press Ctrl+C to stop.
@@ -412,6 +432,7 @@ def start_watchdog(sandbox: bool | None = None, dry_run: bool = False) -> None:
     print(f"  Directories     : {len(target_dirs)} watched")
     print(f"  Kill Threshold  : {AUTO_TERMINATE_THRESHOLD.value.upper()}+")
     print(f"  Incident Log    : {get_incident_log_path()}")
+    print(f"  Webhook         : {webhook_url or 'Disabled (use --webhook to enable)'}")
     print("=" * 64)
 
     for d in target_dirs:
@@ -423,7 +444,7 @@ def start_watchdog(sandbox: bool | None = None, dry_run: bool = False) -> None:
     print("  Press Ctrl+C to stop monitoring.")
     print("─" * 64)
 
-    event_handler = CanaryEventHandler(canary_lookup, dry_run=dry_run)
+    event_handler = CanaryEventHandler(canary_lookup, dry_run=dry_run, webhook_url=webhook_url)
     observer = Observer()
 
     for target_dir in target_dirs:
@@ -577,5 +598,12 @@ if __name__ == "__main__":
 
     use_sandbox = "--live" not in sys.argv
     use_dry_run = "--dry-run" in sys.argv
+    webhook_url = None
+    if "--webhook" in sys.argv:
+        idx = sys.argv.index("--webhook")
+        if idx + 1 < len(sys.argv) and not sys.argv[idx + 1].startswith("--"):
+            webhook_url = sys.argv[idx + 1]
+        else:
+            webhook_url = DEFAULT_WEBHOOK_URL
 
-    start_watchdog(sandbox=use_sandbox, dry_run=use_dry_run)
+    start_watchdog(sandbox=use_sandbox, dry_run=use_dry_run, webhook_url=webhook_url)

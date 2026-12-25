@@ -28,6 +28,9 @@ termination_log.jsonl
 compliance_reports.jsonl
 compliance_reports/
 
+# Backend webhook incident store (auto-generated, local-only)
+webhook_incidents.jsonl
+
 # IDE / Editor
 .vscode/
 .idea/

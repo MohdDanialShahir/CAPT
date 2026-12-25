@@ -39,10 +39,17 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import platform
 import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+
+try:
+    import requests
+    REQUESTS_AVAILABLE = True
+except ImportError:
+    REQUESTS_AVAILABLE = False
 
 # ──────────────────────────────────────────────────────────────────────
 #  CONFIGURATION
@@ -276,9 +283,51 @@ def verify_report_integrity(payload: dict) -> bool:
     body = {
         k: v
         for k, v in payload.items()
-        if k not in ("report_id", "forensic_sha256", "exported_file")
+        if k not in ("report_id", "forensic_sha256", "exported_file", "webhook_metadata")
     }
     return _compute_forensic_digest(body) == stored_digest
+
+
+# ──────────────────────────────────────────────────────────────────────
+#  TASK 13 INTEGRATION: WEBHOOK DELIVERY CLIENT
+# ──────────────────────────────────────────────────────────────────────
+
+DEFAULT_WEBHOOK_URL: str = os.environ.get(
+    "CAPT_WEBHOOK_URL",
+    "http://127.0.0.1:5000/api/incidents",
+)
+
+
+def send_to_webhook(
+    payload: dict,
+    webhook_url: str | None = None,
+    api_key: str | None = None,
+    timeout: float = 3.0,
+) -> dict:
+    """
+    Fail-safe HTTP POST of an Act 854 compliance payload to the Flask webhook.
+    Never raises on network errors so endpoint monitoring keeps running.
+    """
+    if not REQUESTS_AVAILABLE:
+        return {"sent": False, "error": "requests library not installed"}
+
+    target_url = webhook_url or DEFAULT_WEBHOOK_URL
+    headers = {"Content-Type": "application/json"}
+    key = api_key if api_key is not None else os.environ.get("CAPT_API_KEY")
+    if key:
+        headers["X-API-Key"] = key
+
+    wire_payload = {k: v for k, v in payload.items() if k != "exported_file"}
+
+    try:
+        resp = requests.post(target_url, json=wire_payload, headers=headers, timeout=timeout)
+        return {
+            "sent": resp.status_code in (200, 201),
+            "status_code": resp.status_code,
+            "response": resp.json() if resp.headers.get("Content-Type", "").startswith("application/json") else resp.text,
+        }
+    except requests.RequestException as exc:
+        return {"sent": False, "error": str(exc)}
 
 
 # ──────────────────────────────────────────────────────────────────────
